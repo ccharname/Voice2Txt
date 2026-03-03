@@ -37,7 +37,7 @@ final class TextProcessor {
         let aiEnabled = UserDefaults.standard.bool(forKey: "aiEnhancementEnabled")
         guard aiEnabled else { return rawText }
 
-        let provider = UserDefaults.standard.string(forKey: "aiProvider") ?? "openrouter"
+        let provider = UserDefaults.standard.string(forKey: "aiProvider") ?? "groq"
         let keychainService = Self.keychainServices[provider] ?? Self.keychainServices["openrouter"]!
         let baseURL = Self.baseURLs[provider] ?? Self.baseURLs["openrouter"]!
 
@@ -47,7 +47,7 @@ final class TextProcessor {
             return rawText
         }
 
-        var model = UserDefaults.standard.string(forKey: "aiModel") ?? "google/gemini-3-flash-preview"
+        var model = UserDefaults.standard.string(forKey: "aiModel") ?? "moonshotai/kimi-k2-instruct"
 
         // Kimi K2 context window protection: fallback for long inputs
         if model.contains("kimi-k2") && rawText.count > Self.kimiK2MaxInputChars {

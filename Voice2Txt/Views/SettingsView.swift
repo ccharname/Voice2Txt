@@ -177,8 +177,8 @@ private struct GeneralSettingsView: View {
 
 private struct AISettingsView: View {
     @AppStorage("aiEnhancementEnabled") private var aiEnabled = false
-    @AppStorage("aiProvider") private var selectedProvider = "openrouter"
-    @AppStorage("aiModel") private var selectedModel = "google/gemini-3-flash-preview"
+    @AppStorage("aiProvider") private var selectedProvider = "groq"
+    @AppStorage("aiModel") private var selectedModel = "moonshotai/kimi-k2-instruct"
     @AppStorage("customSystemPrompt") private var customSystemPrompt = ""
     @State private var apiKeyInput = ""
     @State private var hasStoredKey = false
