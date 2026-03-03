@@ -146,7 +146,19 @@ final class AudioRecorder {
         }
     }
 
+    private var pendingDeviceChange: DispatchWorkItem?
+
     private func handleDeviceChange() {
+        // Coalesce rapid-fire notifications (AirPods sends several)
+        pendingDeviceChange?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.performDeviceChange()
+        }
+        pendingDeviceChange = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func performDeviceChange() {
         guard engine.isRunning, !isHandlingDeviceChange else { return }
         isHandlingDeviceChange = true
         defer { isHandlingDeviceChange = false }
@@ -157,9 +169,11 @@ final class AudioRecorder {
 
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        engine.reset()
 
-        // Re-read new input format
+        // Replace the engine entirely — reset() alone can leave stale node refs
+        engine = AVAudioEngine()
+
+        // Re-read new input format from fresh engine
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
         recordingSampleRate = inputFormat.sampleRate
@@ -169,12 +183,21 @@ final class AudioRecorder {
         installTap()
 
         engine.prepare()
-        do {
-            try engine.start()
-            NSLog("[AudioRecorder] engine restarted on new device")
-        } catch {
-            NSLog("[AudioRecorder] failed to restart engine: \(error.localizedDescription)")
+
+        // Retry up to 3 times with short delays
+        for attempt in 1...3 {
+            do {
+                try engine.start()
+                NSLog("[AudioRecorder] engine restarted on new device (attempt \(attempt))")
+                return
+            } catch {
+                NSLog("[AudioRecorder] restart attempt \(attempt) failed: \(error.localizedDescription)")
+                if attempt < 3 {
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
         }
+        NSLog("[AudioRecorder] failed to restart engine after 3 attempts")
     }
 
     // MARK: - WAV encoding
