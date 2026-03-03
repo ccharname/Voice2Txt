@@ -25,6 +25,8 @@
 		A10000000000000000000010 /* TextProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000012 /* TextProcessor.swift */; };
 		A10000000000000000000011 /* ElevenLabsClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* ElevenLabsClient.swift */; };
 		A10000000000000000000012 /* SoundFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000014 /* SoundFeedback.swift */; };
+		A10000000000000000000020 /* CursorLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000020 /* CursorLocator.swift */; };
+		A10000000000000000000021 /* FloatingPreviewPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000021 /* FloatingPreviewPanel.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -48,6 +50,8 @@
 		B10000000000000000000012 /* TextProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextProcessor.swift; sourceTree = "<group>"; };
 		B10000000000000000000013 /* ElevenLabsClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElevenLabsClient.swift; sourceTree = "<group>"; };
 		B10000000000000000000014 /* SoundFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFeedback.swift; sourceTree = "<group>"; };
+		B10000000000000000000020 /* CursorLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CursorLocator.swift; sourceTree = "<group>"; };
+		B10000000000000000000021 /* FloatingPreviewPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingPreviewPanel.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -115,6 +119,7 @@
 				B10000000000000000000012 /* TextProcessor.swift */,
 				B10000000000000000000013 /* ElevenLabsClient.swift */,
 				B10000000000000000000014 /* SoundFeedback.swift */,
+				B10000000000000000000020 /* CursorLocator.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -132,6 +137,7 @@
 			children = (
 				B1000000000000000000000A /* MenuBarView.swift */,
 				B1000000000000000000000B /* SettingsView.swift */,
+				B10000000000000000000021 /* FloatingPreviewPanel.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -228,6 +234,8 @@
 				A10000000000000000000010 /* TextProcessor.swift in Sources */,
 				A10000000000000000000011 /* ElevenLabsClient.swift in Sources */,
 				A10000000000000000000012 /* SoundFeedback.swift in Sources */,
+				A10000000000000000000020 /* CursorLocator.swift in Sources */,
+				A10000000000000000000021 /* FloatingPreviewPanel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -302,7 +310,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zhengma.Voice2Txt;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -327,7 +335,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.zhengma.Voice2Txt;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

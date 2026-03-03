@@ -45,6 +45,14 @@ final class HotkeyManager {
             return event
         }
 
+        // Register backup shortcut (tap-style: keyDown → start, keyUp → stop)
+        KeyboardShortcuts.onKeyDown(for: .pushToTalk) { [weak self] in
+            self?.onKeyDown?()
+        }
+        KeyboardShortcuts.onKeyUp(for: .pushToTalk) { [weak self] in
+            self?.onKeyUp?()
+        }
+
         if globalMonitor != nil {
             NSLog("[HotkeyManager] NSEvent global monitor registered successfully")
             return true

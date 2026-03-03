@@ -14,6 +14,9 @@ final class SpeechRecognizer {
     private var finalText: String = ""
     private var volatileText: String = ""
 
+    /// Called on every partial/final result with the full accumulated text so far.
+    var onPartialResult: ((String) -> Void)?
+
     private var locale: Locale
 
     init(locale: Locale = Locale(identifier: "zh-Hans")) {
@@ -74,11 +77,17 @@ final class SpeechRecognizer {
                 for try await result in newTranscriber.results {
                     let text = String(result.text.characters)
                     if result.isFinal {
-                        // Accumulate all final segments (each sentence/utterance is a separate final result)
                         self?.finalText += text
                         self?.volatileText = ""
                     } else {
                         self?.volatileText = text
+                    }
+                    // Notify with full accumulated text so far
+                    if let self {
+                        let accumulated = self.finalText + self.volatileText
+                        DispatchQueue.main.async {
+                            self.onPartialResult?(accumulated)
+                        }
                     }
                 }
             } catch {

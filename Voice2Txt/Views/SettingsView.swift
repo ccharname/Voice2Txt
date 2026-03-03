@@ -1,4 +1,6 @@
 import SwiftUI
+import ServiceManagement
+import KeyboardShortcuts
 
 struct SettingsView: View {
     @ObservedObject var viewModel: AppViewModel
@@ -33,6 +35,7 @@ private struct GeneralSettingsView: View {
     @AppStorage("customVocabulary") private var customVocabulary = ""
     @State private var elevenLabsKeyInput = ""
     @State private var hasElevenLabsKey = false
+    @State private var launchAtLogin = false
 
     private let supportedLocales: [(id: String, name: String)] = [
         ("zh-Hans", "中文（简体）"),
@@ -58,11 +61,31 @@ private struct GeneralSettingsView: View {
                                 .fill(Color.secondary.opacity(0.12))
                         )
                 }
-                Text("按住右侧 Command 键开始录音，松开后自动转写并插入文字")
+
+                HStack {
+                    Text("备用快捷键")
+                    Spacer()
+                    KeyboardShortcuts.Recorder(for: .pushToTalk)
+                }
+
+                Text("按住右侧 Command 键开始录音，松开后自动转写并插入文字。也可设置备用快捷键。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: {
                 Label("快捷键", systemImage: "keyboard")
+            }
+
+            // Launch at Login
+            Section {
+                Toggle("开机自动启动", isOn: $launchAtLogin)
+                    .onChange(of: launchAtLogin) { _, newValue in
+                        setLaunchAtLogin(newValue)
+                    }
+                Text("登录 Mac 时自动在菜单栏启动 Voice2Txt")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Label("启动", systemImage: "power")
             }
 
             // Language
@@ -155,7 +178,7 @@ private struct GeneralSettingsView: View {
         .padding()
         .onAppear {
             hasElevenLabsKey = KeychainService.shared.fetch(service: "elevenlabs-api-key") != nil
-            // Pre-populate vocabulary on first launch
+            checkLaunchAtLoginStatus()
             if customVocabulary.isEmpty {
                 customVocabulary = DefaultVocabulary.terms
             }
@@ -170,6 +193,22 @@ private struct GeneralSettingsView: View {
         } catch {
             NSLog("[Settings] Failed to save ElevenLabs key: \(error)")
         }
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            NSLog("[Settings] Launch at login error: \(error.localizedDescription)")
+        }
+    }
+
+    private func checkLaunchAtLoginStatus() {
+        launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 }
 

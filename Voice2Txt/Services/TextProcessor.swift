@@ -100,4 +100,71 @@ final class TextProcessor {
             return rawText
         }
     }
+
+    /// Streaming version: yields accumulated text as each LLM token arrives.
+    /// Falls back to single-shot if AI is disabled or no key configured.
+    func processStream(rawText: String) -> AsyncStream<String> {
+        AsyncStream { continuation in
+            Task {
+                let aiEnabled = UserDefaults.standard.bool(forKey: "aiEnhancementEnabled")
+                guard aiEnabled else {
+                    continuation.yield(rawText)
+                    continuation.finish()
+                    return
+                }
+
+                let provider = UserDefaults.standard.string(forKey: "aiProvider") ?? "groq"
+                let keychainService = Self.keychainServices[provider] ?? Self.keychainServices["openrouter"]!
+                let baseURL = Self.baseURLs[provider] ?? Self.baseURLs["openrouter"]!
+
+                guard let apiKey = KeychainService.shared.fetch(service: keychainService),
+                      !apiKey.isEmpty else {
+                    continuation.yield(rawText)
+                    continuation.finish()
+                    return
+                }
+
+                var model = UserDefaults.standard.string(forKey: "aiModel") ?? "moonshotai/kimi-k2-instruct"
+                if model.contains("kimi-k2") && rawText.count > Self.kimiK2MaxInputChars {
+                    model = "llama-3.3-70b-versatile"
+                }
+
+                let customPrompt = UserDefaults.standard.string(forKey: "customSystemPrompt")
+                var systemPrompt = (customPrompt?.isEmpty ?? true) ? Self.defaultSystemPrompt : customPrompt!
+
+                let vocabString = UserDefaults.standard.string(forKey: "customVocabulary") ?? ""
+                let vocabTerms = vocabString
+                    .components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+
+                if !vocabTerms.isEmpty {
+                    let termList = vocabTerms.joined(separator: "、")
+                    systemPrompt += "\n\n常用词汇（优先使用这些写法）：\(termList)"
+                }
+
+                var accumulated = ""
+                do {
+                    let stream = self.llmClient.completeStream(
+                        systemPrompt: systemPrompt,
+                        userText: rawText,
+                        model: model,
+                        apiKey: apiKey,
+                        baseURL: baseURL
+                    )
+                    for try await token in stream {
+                        accumulated += token
+                        continuation.yield(accumulated.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                    if accumulated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        continuation.yield(rawText)
+                    }
+                } catch {
+                    NSLog("[TextProcessor] streaming AI failed: \(error.localizedDescription)")
+                    continuation.yield(rawText)
+                }
+                continuation.finish()
+            }
+        }
+    }
 }

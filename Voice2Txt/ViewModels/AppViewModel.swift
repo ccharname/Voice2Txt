@@ -27,6 +27,9 @@ final class AppViewModel: ObservableObject {
     private let hotkeyManager = HotkeyManager()
     private let elevenLabsClient = ElevenLabsClient()
 
+    /// Floating preview panel for real-time transcription display
+    private lazy var floatingPanel = FloatingPreviewPanel()
+
     private let maxRecentCount = 10
     private var startTask: Task<Void, Never>?
 
@@ -124,6 +127,11 @@ final class AppViewModel: ObservableObject {
                     try audioRecorder.startRecording()
                 } else {
                     // Local: start SpeechAnalyzer streaming first, then audio recorder
+                    speechRecognizer.onPartialResult = { [weak self] text in
+                        Task { @MainActor in
+                            self?.floatingPanel.updatePartialText(text)
+                        }
+                    }
                     try await speechRecognizer.startStreaming()
                     audioRecorder.onBuffer = { [weak self] buffer in
                         self?.speechRecognizer.appendBuffer(buffer)
@@ -133,8 +141,15 @@ final class AppViewModel: ObservableObject {
                 state = .recording
                 SoundFeedback.recordingStarted()
                 recordingDuration = 0
+
+                // Show floating panel near cursor
+                floatingPanel.showNearCursor()
+
                 recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-                    Task { @MainActor in self?.recordingDuration += 0.1 }
+                    Task { @MainActor in
+                        self?.recordingDuration += 0.1
+                        self?.floatingPanel.updateDuration(self?.recordingDuration ?? 0)
+                    }
                 }
             } catch {
                 debugLog("startRecording failed: \(error.localizedDescription)")
@@ -168,9 +183,11 @@ final class AppViewModel: ObservableObject {
         if duration < 0.5 {
             debugLog("recording too short (\(String(format: "%.2f", duration))s), discarding")
             _ = audioRecorder.stopRecording()
+            speechRecognizer.onPartialResult = nil
             recordingTimer?.invalidate()
             recordingTimer = nil
             recordingDuration = 0
+            floatingPanel.dismiss()
             state = .idle
             return
         }
@@ -180,6 +197,7 @@ final class AppViewModel: ObservableObject {
         recordingDuration = 0
 
         let samples = audioRecorder.stopRecording()
+        speechRecognizer.onPartialResult = nil
         let sampleRate = audioRecorder.recordingSampleRate
         debugLog("stopped recording, \(samples.count) samples (\(String(format: "%.1f", Double(samples.count) / sampleRate))s)")
         SoundFeedback.recordingEnded()
@@ -190,10 +208,8 @@ final class AppViewModel: ObservableObject {
                 let rawText: String
 
                 if asrEngine == "elevenlabs" {
-                    // ElevenLabs: batch upload WAV
                     rawText = try await transcribeWithElevenLabs()
                 } else {
-                    // Local: finish streaming, fallback to batch
                     do {
                         rawText = try await speechRecognizer.finishStreaming()
                     } catch {
@@ -204,17 +220,28 @@ final class AppViewModel: ObservableObject {
                 }
                 debugLog("transcribed: \(rawText)")
 
+                // Streaming AI enhancement with floating panel
                 state = .enhancing
-                let text = await textProcessor.process(rawText: rawText)
-                if text != rawText {
-                    debugLog("AI enhanced: \(text)")
+                var finalText = rawText
+                let stream = textProcessor.processStream(rawText: rawText)
+                for await chunk in stream {
+                    floatingPanel.updateEnhancedText(chunk)
+                    finalText = chunk
+                }
+                if finalText != rawText {
+                    debugLog("AI enhanced: \(finalText)")
                 }
 
+                floatingPanel.showFinalizing()
+                // Brief pause so user can see the final result
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                floatingPanel.dismiss()
+
                 state = .inserting
-                try await textInserter.insert(text)
+                try await textInserter.insert(finalText)
                 debugLog("inserted text")
-                lastTranscription = text
-                recentTranscriptions.insert(text, at: 0)
+                lastTranscription = finalText
+                recentTranscriptions.insert(finalText, at: 0)
                 if recentTranscriptions.count > maxRecentCount {
                     recentTranscriptions.removeLast()
                 }
@@ -222,6 +249,7 @@ final class AppViewModel: ObservableObject {
                 state = .idle
             } catch {
                 debugLog("error: \(error.localizedDescription)")
+                floatingPanel.dismiss()
                 state = .error(error.localizedDescription)
                 SoundFeedback.error()
                 resetToIdleAfterDelay()
