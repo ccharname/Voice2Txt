@@ -113,7 +113,9 @@ struct MenuBarView: View {
 
             // Bottom action bar
             HStack {
-                SettingsLink {
+                Button {
+                    SettingsWindowHelper.open()
+                } label: {
                     Label("设置…", systemImage: "gear")
                         .font(.callout)
                 }
@@ -152,7 +154,7 @@ struct MenuBarView: View {
         HStack(spacing: 10) {
             // Animated status indicator
             ZStack {
-                if viewModel.state.isRecording {
+                if viewModel.state.isRecording || viewModel.state == .enhancing {
                     Circle()
                         .fill(statusColor.opacity(0.2))
                         .frame(width: 28, height: 28)
@@ -262,6 +264,39 @@ struct MenuBarView: View {
                         .controlSize(.small)
                     }
                 }
+            }
+        }
+    }
+}
+
+// MARK: - Settings Window Helper
+
+/// Manages activation policy so Settings window stays in front.
+/// MenuBarExtra apps use .accessory policy which prevents windows from coming to front.
+/// We switch to .regular when Settings opens and back to .accessory when it closes.
+enum SettingsWindowHelper {
+    private static var observer: NSObjectProtocol?
+
+    static func open() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        // Watch for settings window closing → revert to accessory (hide Dock icon)
+        observer.map { NotificationCenter.default.removeObserver($0) }
+        observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            guard let window = notification.object as? NSWindow,
+                  window.title.contains("Settings") || window.title.contains("设置")
+                    || (window.identifier?.rawValue.contains("Settings") ?? false)
+            else { return }
+            NSApp.setActivationPolicy(.accessory)
+            if let obs = observer {
+                NotificationCenter.default.removeObserver(obs)
+                observer = nil
             }
         }
     }

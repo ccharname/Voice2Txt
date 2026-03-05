@@ -1,83 +1,83 @@
 import Foundation
 import Security
 
+/// API key storage using a local JSON file instead of macOS Keychain.
+/// Eliminates Keychain auth prompts that appear on every debug build due to code signature changes.
+/// File stored at ~/Library/Application Support/Voice2Txt/apikeys.json with 0600 permissions.
 final class KeychainService {
     static let shared = KeychainService()
-    private let account = "com.zhengma.Voice2Txt"
+    private let legacyAccount = "com.zhengma.Voice2Txt"
 
-    /// In-memory cache to avoid repeated Keychain queries (and auth prompts)
-    private var cache: [String: String?] = [:]
+    private var keys: [String: String] = [:]
 
-    private init() {}
+    private let fileURL: URL = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Voice2Txt", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("apikeys.json")
+    }()
 
-    /// Pre-warm cache for all known keys so the app only hits Keychain once at launch
+    private init() {
+        loadFromFile()
+    }
+
+    /// Migrate any keys still in Keychain to file storage (silent, no prompts).
     func warmUp(services: [String]) {
+        var migrated = false
         for service in services {
-            if cache[service] == nil {
-                cache[service] = fetchFromKeychain(service: service)
+            if keys[service] == nil, let value = migrateFromKeychain(service: service) {
+                keys[service] = value
+                migrated = true
+                NSLog("[KeychainService] Migrated '%@' from Keychain to file", service)
             }
         }
+        if migrated { saveToFile() }
     }
 
     func store(value: String, service: String) throws {
-        guard let data = value.data(using: .utf8) else {
-            throw KeychainError.encodingFailed
-        }
-
-        // Delete existing item first
-        let deleteQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: account,
-            kSecAttrService as String: service,
-        ]
-        SecItemDelete(deleteQuery as CFDictionary)
-
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: account,
-            kSecAttrService as String: service,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-
-        let status = SecItemAdd(addQuery as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw KeychainError.storeFailed(status)
-        }
-
-        // Update cache
-        cache[service] = value
+        keys[service] = value
+        saveToFile()
     }
 
     func fetch(service: String) -> String? {
-        // Check cache first
-        if let cached = cache[service] {
-            return cached
-        }
-        let value = fetchFromKeychain(service: service)
-        cache[service] = value
-        return value
+        return keys[service]
     }
 
     func delete(service: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: account,
-            kSecAttrService as String: service,
-        ]
-        SecItemDelete(query as CFDictionary)
-        cache[service] = .some(nil)
+        keys.removeValue(forKey: service)
+        saveToFile()
     }
 
     // MARK: - Private
 
-    private func fetchFromKeychain(service: String) -> String? {
+    private func loadFromFile() {
+        guard let data = try? Data(contentsOf: fileURL),
+              let dict = try? JSONDecoder().decode([String: String].self, from: data) else { return }
+        keys = dict
+    }
+
+    private func saveToFile() {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(keys) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+        // Restrictive permissions: owner read/write only
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: fileURL.path
+        )
+    }
+
+    /// Silent Keychain fetch for one-time migration. Uses kSecUseAuthenticationUISkip
+    /// so it never shows a prompt — returns nil if auth would be needed.
+    private func migrateFromKeychain(service: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: legacyAccount,
             kSecAttrService as String: service,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecUseAuthenticationUI as String: kSecUseAuthenticationUISkip,
         ]
 
         var result: AnyObject?
@@ -96,7 +96,7 @@ enum KeychainError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .encodingFailed: return "无法编码数据"
-        case .storeFailed(let status): return "Keychain 存储失败 (\(status))"
+        case .storeFailed(let status): return "存储失败 (\(status))"
         }
     }
 }

@@ -36,6 +36,9 @@ private struct GeneralSettingsView: View {
     @State private var elevenLabsKeyInput = ""
     @State private var hasElevenLabsKey = false
     @State private var launchAtLogin = false
+    @State private var vocabEntries: [VocabularyEntry] = []
+    @State private var newTermInput = ""
+    @State private var importStatus = ""
 
     private let supportedLocales: [(id: String, name: String)] = [
         ("zh-Hans", "中文（简体）"),
@@ -149,29 +152,76 @@ private struct GeneralSettingsView: View {
                 Label("语音识别", systemImage: "waveform")
             }
 
-            // Custom Vocabulary
+            // Smart Vocabulary
             Section {
-                TextEditor(text: $customVocabulary)
-                    .font(.body.monospaced())
-                    .frame(height: 120)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-                    )
-
-                HStack {
-                    Text("每行一个词汇。用于 ElevenLabs keyterms 和 AI 后处理参考。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                // Stats bar
+                HStack(spacing: 12) {
+                    Label("\(vocabEntries.count) 个词", systemImage: "textformat.abc")
+                    let withMisheard = vocabEntries.filter { !$0.misheard.isEmpty }.count
+                    if withMisheard > 0 {
+                        Label("\(withMisheard) 条纠错映射", systemImage: "arrow.triangle.swap")
+                    }
                     Spacer()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+                // Entry list
+                if vocabEntries.isEmpty {
+                    Text("词表为空，点击下方导入按钮从知识库导入词汇")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 8)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(vocabEntries) { entry in
+                                VocabEntryRow(entry: entry) {
+                                    removeEntry(entry)
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 150)
+                }
+
+                // Add term
+                HStack {
+                    TextField("添加词汇…", text: $newTermInput)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { addNewTerm() }
+                    Button("添加") { addNewTerm() }
+                        .disabled(newTermInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+
+                // Actions
+                HStack {
+                    Button {
+                        runVocabImport()
+                    } label: {
+                        Label("从知识库导入", systemImage: "square.and.arrow.down")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.blue)
+
+                    if !importStatus.isEmpty {
+                        Text(importStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
                     Button("恢复默认") {
-                        customVocabulary = DefaultVocabulary.terms
+                        resetVocabulary()
                     }
                     .font(.caption)
-                    .disabled(customVocabulary == DefaultVocabulary.terms)
+                    .foregroundStyle(.secondary)
                 }
             } header: {
-                Label("自定义词汇表", systemImage: "textformat.abc")
+                Label("智能词汇表", systemImage: "text.badge.star")
             }
         }
         .formStyle(.grouped)
@@ -181,6 +231,84 @@ private struct GeneralSettingsView: View {
             checkLaunchAtLoginStatus()
             if customVocabulary.isEmpty {
                 customVocabulary = DefaultVocabulary.terms
+            }
+            vocabEntries = VocabularyStore.shared.entries
+        }
+    }
+
+    // MARK: - Vocabulary Actions
+
+    private func addNewTerm() {
+        let term = newTermInput.trimmingCharacters(in: .whitespaces)
+        guard !term.isEmpty else { return }
+        guard !VocabularyStore.shared.entries.contains(where: { $0.term == term }) else {
+            newTermInput = ""
+            return
+        }
+        let entry = VocabularyEntry(term: term, source: "default")
+        VocabularyStore.shared.entries.append(entry)
+        VocabularyStore.shared.save()
+        vocabEntries = VocabularyStore.shared.entries
+        newTermInput = ""
+    }
+
+    private func removeEntry(_ entry: VocabularyEntry) {
+        VocabularyStore.shared.entries.removeAll { $0.term == entry.term }
+        VocabularyStore.shared.save()
+        vocabEntries = VocabularyStore.shared.entries
+    }
+
+    private func resetVocabulary() {
+        let terms = DefaultVocabulary.terms
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        VocabularyStore.shared.entries = terms.map { VocabularyEntry(term: $0, source: "default") }
+        VocabularyStore.shared.save()
+        vocabEntries = VocabularyStore.shared.entries
+    }
+
+    private func runVocabImport() {
+        importStatus = "导入中…"
+        Task.detached(priority: .userInitiated) {
+            let scriptPath = Bundle.main.resourcePath.map { _ in "" } ?? ""
+            // Try bundled script first, then dev path
+            let candidates = [
+                Bundle.main.bundlePath + "/../../../scripts/vocab-import.py",
+                NSString("~/Developer/voice2txt/scripts/vocab-import.py").expandingTildeInPath,
+            ]
+            var script: String?
+            for c in candidates {
+                if FileManager.default.fileExists(atPath: c) {
+                    script = c
+                    break
+                }
+            }
+            guard let scriptPath = script else {
+                await MainActor.run { importStatus = "未找到导入脚本" }
+                return
+            }
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = [scriptPath]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+
+            do {
+                try process.run()
+                process.waitUntilExit()
+            } catch {
+                await MainActor.run { importStatus = "执行失败" }
+                return
+            }
+
+            // Reload vocabulary to pick up imports
+            await MainActor.run {
+                VocabularyStore.shared.load()
+                vocabEntries = VocabularyStore.shared.entries
+                importStatus = "已导入，共 \(vocabEntries.count) 个词"
             }
         }
     }
@@ -347,9 +475,10 @@ private struct AISettingsView: View {
                 .onChange(of: selectedProvider) { _, newProvider in
                     hasStoredKey = KeychainService.shared.fetch(service: keychainService) != nil
                     testStatus = .idle
-                    fetchedModels = []
-                    // Auto-select first model of new provider so it doesn't stay on the old one
-                    if let firstModel = fallbackModels[newProvider]?.first {
+                    fetchedModels = loadCachedModels(for: newProvider)
+                    // Only auto-select if current model doesn't belong to new provider's known models
+                    let allKnown = (fallbackModels[newProvider] ?? []).map(\.id) + fetchedModels.map(\.id)
+                    if !allKnown.contains(selectedModel), let firstModel = fallbackModels[newProvider]?.first {
                         selectedModel = firstModel.id
                     }
                     fetchModelsFromAPI()
@@ -500,6 +629,7 @@ private struct AISettingsView: View {
         .padding()
         .onAppear {
             hasStoredKey = KeychainService.shared.fetch(service: keychainService) != nil
+            fetchedModels = loadCachedModels(for: selectedProvider)
             fetchModelsFromAPI()
         }
     }
@@ -545,14 +675,18 @@ private struct AISettingsView: View {
             await MainActor.run {
                 isFetchingModels = false
                 if models.isEmpty {
-                    modelFetchError = "获取失败，使用推荐列表"
+                    // Keep cached models if available, only show error
+                    if fetchedModels.isEmpty {
+                        modelFetchError = "获取失败，使用推荐列表"
+                    } else {
+                        modelFetchError = "刷新失败，使用缓存列表"
+                    }
                 } else {
                     fetchedModels = models
-                    // If current model not in fetched list, select first
-                    if !models.contains(where: { $0.id == selectedModel }),
-                       let first = models.first {
-                        selectedModel = first.id
-                    }
+                    saveCachedModels(models, for: selectedProvider)
+                    modelFetchError = nil
+                    // Don't force-reset user's selection — they may have chosen
+                    // a model from fallback list that's not in API list
                 }
             }
         }
@@ -643,6 +777,23 @@ private struct AISettingsView: View {
         } catch {
             NSLog("[ModelFetch] Google fetch failed: \(error.localizedDescription)")
             return []
+        }
+    }
+
+    // MARK: - Model List Cache
+
+    private func saveCachedModels(_ models: [(id: String, name: String)], for provider: String) {
+        let dicts = models.map { ["id": $0.id, "name": $0.name] }
+        UserDefaults.standard.set(dicts, forKey: "cachedModels_\(provider)")
+    }
+
+    private func loadCachedModels(for provider: String) -> [(id: String, name: String)] {
+        guard let dicts = UserDefaults.standard.array(forKey: "cachedModels_\(provider)") as? [[String: String]] else {
+            return []
+        }
+        return dicts.compactMap { dict in
+            guard let id = dict["id"], let name = dict["name"] else { return nil }
+            return (id: id, name: name)
         }
     }
 
@@ -783,6 +934,72 @@ private struct ModelRow: View {
             RoundedRectangle(cornerRadius: 6)
                 .fill(isSelected ? Color.accentColor.opacity(0.08) : Color.clear)
         )
+    }
+}
+
+// MARK: - Vocabulary Entry Row
+
+private struct VocabEntryRow: View {
+    let entry: VocabularyEntry
+    let onDelete: () -> Void
+
+    private var sourceBadge: (text: String, color: Color) {
+        switch entry.source {
+        case "auto": return ("自动", .orange)
+        case "import": return ("导入", .blue)
+        default: return ("默认", .secondary)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(entry.term)
+                .font(.callout)
+                .fontWeight(.medium)
+
+            // Source badge
+            Text(sourceBadge.text)
+                .font(.caption2)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(sourceBadge.color))
+
+            // Misheard variants
+            if !entry.misheard.isEmpty {
+                ForEach(entry.misheard, id: \.self) { variant in
+                    Text(variant)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: 3)
+                                .stroke(Color.red.opacity(0.3), lineWidth: 1)
+                        )
+                }
+            }
+
+            // Hit count
+            if entry.hitCount > 0 {
+                Text("\(entry.hitCount)x")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+
+            Spacer()
+
+            Button(role: .destructive) {
+                onDelete()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.tertiary)
+                    .font(.caption)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 2)
+        .padding(.horizontal, 4)
     }
 }
 
