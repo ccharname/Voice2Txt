@@ -108,10 +108,34 @@ private struct GeneralSettingsView: View {
             // ASR Engine
             Section {
                 Picker("语音识别引擎", selection: $asrEngine) {
-                    Text("本地（Apple Speech）").tag("local")
+                    Text("sherpa-onnx（本地高精度）").tag("sherpa")
+                    Text("Apple Speech（本地）").tag("local")
                     Text("ElevenLabs（云端）").tag("elevenlabs")
                 }
                 .pickerStyle(.radioGroup)
+
+                if asrEngine == "sherpa" {
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 6) {
+                            let modelsReady = SherpaRecognizer().modelsAvailable
+                            HStack(spacing: 4) {
+                                Image(systemName: modelsReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(modelsReady ? .green : .orange)
+                                Text(modelsReady ? "模型已就绪" : "模型未安装")
+                                    .foregroundColor(modelsReady ? .secondary : .orange)
+                            }
+                            Text("流式识别（Paraformer）+ 离线精修（SenseVoice），中英日韩粤自动识别，CER ~3-4%")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if !modelsReady {
+                                Text("请运行 scripts/setup-models.sh 下载模型")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
 
                 if asrEngine == "elevenlabs" {
                     GroupBox {

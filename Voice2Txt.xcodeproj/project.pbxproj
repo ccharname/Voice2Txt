@@ -29,6 +29,9 @@
 		A10000000000000000000030 /* VocabularyEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000030 /* VocabularyEntry.swift */; };
 		A10000000000000000000031 /* VocabularyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000031 /* VocabularyStore.swift */; };
 		A10000000000000000000032 /* CorrectionLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000032 /* CorrectionLogger.swift */; };
+		A10000000000000000000040 /* SherpaOnnx.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000040 /* SherpaOnnx.swift */; };
+		A10000000000000000000041 /* SherpaRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000041 /* SherpaRecognizer.swift */; };
+		A10000000000000000000042 /* sherpa-onnx.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000000000000000000043 /* sherpa-onnx.xcframework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -56,6 +59,10 @@
 		B10000000000000000000030 /* VocabularyEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocabularyEntry.swift; sourceTree = "<group>"; };
 		B10000000000000000000031 /* VocabularyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocabularyStore.swift; sourceTree = "<group>"; };
 		B10000000000000000000032 /* CorrectionLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorrectionLogger.swift; sourceTree = "<group>"; };
+		B10000000000000000000040 /* SherpaOnnx.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SherpaOnnx.swift; sourceTree = "<group>"; };
+		B10000000000000000000041 /* SherpaRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SherpaRecognizer.swift; sourceTree = "<group>"; };
+		B10000000000000000000042 /* SherpaOnnx-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "SherpaOnnx-Bridging-Header.h"; sourceTree = "<group>"; };
+		B10000000000000000000043 /* sherpa-onnx.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = "sherpa-onnx.xcframework"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -64,6 +71,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1000000000000000000000D /* KeyboardShortcuts in Frameworks */,
+				A10000000000000000000042 /* sherpa-onnx.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -98,6 +106,7 @@
 				E10000000000000000000012 /* Services */,
 				E10000000000000000000013 /* ViewModels */,
 				E10000000000000000000014 /* Views */,
+				E10000000000000000000015 /* SherpaOnnx */,
 			);
 			path = Voice2Txt;
 			sourceTree = "<group>";
@@ -116,6 +125,7 @@
 			children = (
 				B10000000000000000000004 /* AudioRecorder.swift */,
 				B10000000000000000000005 /* SpeechRecognizer.swift */,
+				B10000000000000000000041 /* SherpaRecognizer.swift */,
 				B10000000000000000000006 /* TextInserter.swift */,
 				B10000000000000000000007 /* HotkeyManager.swift */,
 				B10000000000000000000008 /* PermissionManager.swift */,
@@ -146,6 +156,16 @@
 				B1000000000000000000000B /* SettingsView.swift */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		E10000000000000000000015 /* SherpaOnnx */ = {
+			isa = PBXGroup;
+			children = (
+				B10000000000000000000043 /* sherpa-onnx.xcframework */,
+				B10000000000000000000042 /* SherpaOnnx-Bridging-Header.h */,
+				B10000000000000000000040 /* SherpaOnnx.swift */,
+			);
+			path = SherpaOnnx;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -244,6 +264,8 @@
 				A10000000000000000000030 /* VocabularyEntry.swift in Sources */,
 				A10000000000000000000031 /* VocabularyStore.swift in Sources */,
 				A10000000000000000000032 /* CorrectionLogger.swift in Sources */,
+				A10000000000000000000040 /* SherpaOnnx.swift in Sources */,
+				A10000000000000000000041 /* SherpaRecognizer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -319,10 +341,15 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.0;
+				MARKETING_VERSION = 2.0.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lc++",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.zhengma.Voice2Txt;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "Voice2Txt/SherpaOnnx/SherpaOnnx-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
@@ -345,10 +372,15 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.0;
+				MARKETING_VERSION = 2.0.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lc++",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.zhengma.Voice2Txt;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "Voice2Txt/SherpaOnnx/SherpaOnnx-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;

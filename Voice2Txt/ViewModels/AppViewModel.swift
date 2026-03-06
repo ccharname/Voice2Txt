@@ -48,6 +48,7 @@ final class AppViewModel: ObservableObject {
     private let textProcessor = TextProcessor()
     private let hotkeyManager = HotkeyManager()
     private let elevenLabsClient = ElevenLabsClient()
+    private let sherpaRecognizer = SherpaRecognizer()
 
     private let maxRecentCount = 10
     private var startTask: Task<Void, Never>?
@@ -174,6 +175,7 @@ final class AppViewModel: ObservableObject {
             debugLog("onAudioUnavailable: watchdog gave up, stopping recording")
             _ = self.audioRecorder.stopRecording()
             self.speechRecognizer.onPartialResult = nil
+            self.sherpaRecognizer.stopStreaming()
             self.recordingTimer?.invalidate()
             self.recordingTimer = nil
             self.recordingDuration = 0
@@ -193,6 +195,24 @@ final class AppViewModel: ObservableObject {
                     try audioRecorder.startRecording()
                     state = .recording
                     SoundFeedback.recordingStarted()
+                } else if asrEngine == "sherpa" {
+                    debugLog("starting sherpa-onnx 2-pass ASR")
+                    try audioRecorder.startRecording()
+                    state = .recording
+                    SoundFeedback.recordingStarted()
+
+                    try sherpaRecognizer.startStreaming()
+
+                    audioRecorder.setOnBufferAndFlush { [weak self] buffer in
+                        guard let self else { return }
+                        guard let samples = self.sherpaRecognizer.resample(buffer: buffer) else { return }
+                        if let text = self.sherpaRecognizer.feedSamples(samples) {
+                            Task { @MainActor in
+                                self.handlePartialResult(text)
+                            }
+                        }
+                    }
+                    debugLog("sherpa-onnx streaming started, audio callback connected")
                 } else {
                     debugLog("starting audio engine first to minimize startup latency")
                     // Start audio engine immediately so capture begins ASAP.
@@ -235,6 +255,7 @@ final class AppViewModel: ObservableObject {
                 }
                 self.textInserter.restoreClipboard()
                 self.speechRecognizer.onPartialResult = nil
+                self.sherpaRecognizer.stopStreaming()
                 state = .error(error.localizedDescription)
                 SoundFeedback.error()
                 resetToIdleAfterDelay()
@@ -371,6 +392,7 @@ final class AppViewModel: ObservableObject {
             debugLog("recording too short (\(String(format: "%.2f", duration))s), discarding")
             _ = audioRecorder.stopRecording()
             speechRecognizer.onPartialResult = nil
+            sherpaRecognizer.stopStreaming()
             recordingTimer?.invalidate()
             recordingTimer = nil
             recordingDuration = 0
@@ -435,6 +457,17 @@ final class AppViewModel: ObservableObject {
                 let rawText: String
                 if asrEngine == "elevenlabs" {
                     rawText = try await transcribeWithElevenLabs()
+                } else if asrEngine == "sherpa" {
+                    // 2-pass sherpa-onnx: streaming result already shown, now get high-accuracy offline result
+                    let streamingResult = sherpaRecognizer.finishStreaming()
+                    debugLog("sherpa Pass 1 (streaming): \"\(streamingResult)\"")
+
+                    // Pass 2: SenseVoice offline — resample full audio to 16kHz
+                    let resampled16k = sherpaRecognizer.resampleRaw(samples, from: sampleRate)
+                    let offlineResult = sherpaRecognizer.transcribeOffline(resampled16k)
+                    debugLog("sherpa Pass 2 (offline): \"\(offlineResult)\"")
+
+                    rawText = offlineResult.isEmpty ? streamingResult : offlineResult
                 } else {
                     do {
                         rawText = try await speechRecognizer.finishStreaming()
@@ -580,6 +613,7 @@ final class AppViewModel: ObservableObject {
                 debugLog("error: \(error.localizedDescription)")
                 textInserter.restoreClipboard()
                 lastPartialText = ""
+                sherpaRecognizer.stopStreaming()
                 segmentTasks.forEach { $0.task.cancel() }
                 segmentTasks = []
                 state = .error(error.localizedDescription)

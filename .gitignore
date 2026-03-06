@@ -15,5 +15,11 @@ xcuserdata/
 Packages/
 Package.resolved
 
+# ASR models (downloaded via scripts/setup-models.sh)
+models/
+
+# sherpa-onnx static library (162MB, built from source)
+Voice2Txt/SherpaOnnx/sherpa-onnx.xcframework/
+
 # Claude Code
 .claude/
