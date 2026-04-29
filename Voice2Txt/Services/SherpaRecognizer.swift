@@ -50,7 +50,8 @@ final class SherpaRecognizer {
     // MARK: - Audio resampling
 
     private var audioConverter: AVAudioConverter?
-    private var inputFormat: AVAudioFormat?
+    private var converterSourceSampleRate: Double = 0
+    private var converterSourceFormat: AVAudioFormat?
 
     // MARK: - Init
 
@@ -208,59 +209,71 @@ final class SherpaRecognizer {
         return text
     }
 
-    // MARK: - Audio Resampling (48kHz → 16kHz)
+    // MARK: - Audio Resampling (native rate → 16kHz)
 
-    /// Resample an AVAudioPCMBuffer from its native format to 16kHz Float32 mono.
-    /// Returns the resampled samples as [Float].
-    func resample(buffer: AVAudioPCMBuffer) -> [Float]? {
-        let nativeSampleRate = buffer.format.sampleRate
-        let targetRate: Double = Double(sampleRate)
+    /// Resample raw mono Float32 samples to 16kHz, reusing a cached AVAudioConverter
+    /// keyed on the source sample rate. Designed to be called off the audio thread —
+    /// caller must copy samples out of the AVAudioPCMBuffer before invoking.
+    func resampleFloats(_ samples: [Float], sourceSampleRate: Double) -> [Float] {
+        let targetRate = Double(sampleRate)
 
-        // If already 16kHz mono, just extract samples
-        if abs(nativeSampleRate - targetRate) < 1.0 && buffer.format.channelCount == 1 {
-            return extractSamples(from: buffer)
+        if abs(sourceSampleRate - targetRate) < 1.0 {
+            return samples
         }
 
-        // Set up converter if needed (or if input format changed)
-        if audioConverter == nil || inputFormat != buffer.format {
-            guard let outputFormat = AVAudioFormat(
+        if audioConverter == nil || converterSourceSampleRate != sourceSampleRate {
+            guard let sourceFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: sourceSampleRate,
+                channels: 1,
+                interleaved: false
+            ),
+            let targetFormat = AVAudioFormat(
                 commonFormat: .pcmFormatFloat32,
                 sampleRate: targetRate,
                 channels: 1,
                 interleaved: false
-            ) else { return nil }
+            ) else { return samples }
 
-            audioConverter = AVAudioConverter(from: buffer.format, to: outputFormat)
-            inputFormat = buffer.format
+            audioConverter = AVAudioConverter(from: sourceFormat, to: targetFormat)
+            converterSourceFormat = sourceFormat
+            converterSourceSampleRate = sourceSampleRate
         }
 
-        guard let converter = audioConverter else { return nil }
+        guard let converter = audioConverter,
+              let sourceFormat = converterSourceFormat else { return samples }
 
-        let ratio = targetRate / nativeSampleRate
-        let outputFrameCount = AVAudioFrameCount(Double(buffer.frameLength) * ratio)
-        guard let outputBuffer = AVAudioPCMBuffer(
-            pcmFormat: converter.outputFormat,
-            frameCapacity: outputFrameCount + 256 // padding
-        ) else { return nil }
+        let frameCount = AVAudioFrameCount(samples.count)
+        guard let inputBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: frameCount) else {
+            return samples
+        }
+        inputBuffer.frameLength = frameCount
+        memcpy(inputBuffer.floatChannelData![0], samples, samples.count * MemoryLayout<Float>.size)
+
+        let ratio = targetRate / sourceSampleRate
+        let outputFrameCount = AVAudioFrameCount(Double(samples.count) * ratio) + 256
+        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: outputFrameCount) else {
+            return samples
+        }
 
         var error: NSError?
-        var inputConsumed = false
+        var consumed = false
         converter.convert(to: outputBuffer, error: &error) { _, outStatus in
-            if inputConsumed {
+            if consumed {
                 outStatus.pointee = .noDataNow
                 return nil
             }
-            inputConsumed = true
+            consumed = true
             outStatus.pointee = .haveData
-            return buffer
+            return inputBuffer
         }
 
         if let error {
-            sherpaLog("resample error: \(error.localizedDescription)")
-            return nil
+            sherpaLog("resampleFloats error: \(error.localizedDescription)")
+            return samples
         }
 
-        return extractSamples(from: outputBuffer)
+        return extractSamples(from: outputBuffer) ?? samples
     }
 
     private func extractSamples(from buffer: AVAudioPCMBuffer) -> [Float]? {

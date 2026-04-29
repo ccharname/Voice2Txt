@@ -1,0 +1,18 @@
+# SwiftPM build artifacts
+.build/
+Package.resolved
+*.xcodeproj
+.swiftpm/
+
+# Eval runs
+output/
+
+# Recorded corpus content stays out of git by default — large WAVs
+# and personal recordings should not be checked in. Keep the .gitkeep
+# stubs so the directory layout remains.
+corpus/audio/*.wav
+corpus/audio/*.m4a
+corpus/audio/*.mp3
+corpus/transcripts/*.txt
+!corpus/audio/.gitkeep
+!corpus/transcripts/.gitkeep
