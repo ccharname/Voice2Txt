@@ -9,7 +9,7 @@ struct Voice2TxtApp: App {
         MenuBarExtra {
             MenuBarView(viewModel: viewModel)
         } label: {
-            Image(systemName: viewModel.state.iconName)
+            Image(systemName: viewModel.state.isRecording ? "record.circle" : viewModel.state.iconName)
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(menuBarIconColor, .primary)
         }

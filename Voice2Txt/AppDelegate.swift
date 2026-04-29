@@ -4,17 +4,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let currentVocabularyVersion = 3
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Register defaults so vocabulary/settings work even before Settings is opened
+        // Register defaults so settings work even before Settings is opened
         UserDefaults.standard.register(defaults: [
             "asrEngine": "local",
             "recognitionLocale": "zh-Hans",
             "aiProvider": "groq",
-            "aiModel": "moonshotai/kimi-k2-instruct",
+            "aiModel": "qwen/qwen3-32b",
             "customVocabulary": DefaultVocabulary.terms,
         ])
 
         // Migrate vocabulary for existing users (register(defaults:) doesn't overwrite)
         migrateVocabularyIfNeeded()
+
+        // Initialize structured vocabulary (loads vocabulary.json, merges imports, migrates legacy)
+        VocabularyStore.shared.load()
+
+        // Background: analyze correction logs and promote recurring patterns
+        Task.detached(priority: .utility) {
+            CorrectionLogger.shared.analyzeAndPromote()
+        }
 
         // Pre-warm Keychain cache to avoid repeated auth prompts
         KeychainService.shared.warmUp(services: [

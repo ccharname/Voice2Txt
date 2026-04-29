@@ -1,7 +1,7 @@
 # Xcode
 build/
 DerivedData/
-*.xcodeproj/project.xcworkspace/
+*.xcodeproj/project.xcworkspace/xcuserdata/
 *.xcodeproj/xcuserdata/
 xcuserdata/
 
@@ -11,9 +11,23 @@ xcuserdata/
 *~
 
 # Swift Package Manager
+# Package.resolved is tracked under Voice2Txt.xcodeproj/.../xcshareddata/swiftpm/
+# so SwiftPM dependency versions stay pinned for reproducible builds.
 .build/
 Packages/
-Package.resolved
+
+# ASR models (downloaded via scripts/setup-models.sh)
+models/
+
+# sherpa-onnx static library (~155MB, installed via scripts/setup-deps.sh).
+# The marker file inside the framework dir IS tracked so we can detect drift.
+Voice2Txt/SherpaOnnx/sherpa-onnx.xcframework/
 
 # Claude Code
 .claude/
+
+# Lucky handoff files (session relay, not project artifacts)
+.handoffs/
+
+# Eval harness build artifacts
+eval/.build/

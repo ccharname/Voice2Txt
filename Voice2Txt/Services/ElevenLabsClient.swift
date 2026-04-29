@@ -13,7 +13,7 @@ struct ElevenLabsClient {
     ///   - wavData: Audio in WAV format (16-bit PCM mono).
     ///   - apiKey: ElevenLabs API key.
     ///   - languageCode: BCP-47 language code (e.g. "zh", "en").
-    ///   - keyterms: Custom vocabulary terms (max 100). Each term can have optional weight: "term:weight".
+    ///   - keyterms: Custom vocabulary terms (capped at 100 to avoid short-audio billing surprises).
     func transcribe(
         wavData: Data,
         apiKey: String,
@@ -34,26 +34,17 @@ struct ElevenLabsClient {
         // file field
         body.appendFormField(boundary: boundary, name: "file", filename: "audio.wav", mimeType: "audio/wav", data: wavData)
 
-        // model_id field
-        body.appendFormTextField(boundary: boundary, name: "model_id", value: "scribe_v1")
+        // model_id field. Keyterm prompting is supported by Scribe v2.
+        body.appendFormTextField(boundary: boundary, name: "model_id", value: "scribe_v2")
 
         // language_code field
         body.appendFormTextField(boundary: boundary, name: "language_code", value: languageCode)
 
-        // keyterms (max 100)
-        let terms = Array(keyterms.prefix(100))
+        // keyterms (official limit is higher, but >100 changes billing behavior)
+        let terms = Array(keyterms.lazy.map(Self.sanitizedKeyterm).compactMap { $0 }.prefix(100))
         if !terms.isEmpty {
-            let termsJSON = terms.map { term -> String in
-                // Each term: {"text": "word", "weight": 0.5} or just {"text": "word"}
-                if term.contains(":"), let colonIdx = term.lastIndex(of: ":") {
-                    let word = String(term[term.startIndex..<colonIdx])
-                    let weight = String(term[term.index(after: colonIdx)...])
-                    return "{\"text\":\"\(word)\",\"weight\":\(weight)}"
-                } else {
-                    return "{\"text\":\"\(term)\"}"
-                }
-            }
-            let jsonArray = "[\(termsJSON.joined(separator: ","))]"
+            let jsonData = try JSONSerialization.data(withJSONObject: terms)
+            let jsonArray = String(data: jsonData, encoding: .utf8) ?? "[]"
             body.appendFormTextField(boundary: boundary, name: "keyterms", value: jsonArray)
         }
 
@@ -78,6 +69,19 @@ struct ElevenLabsClient {
 
         NSLog("[ElevenLabs] transcribed: \(response.text)")
         return response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func sanitizedKeyterm(_ raw: String) -> String? {
+        let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty, term.count < 50 else { return nil }
+
+        let unsupported = CharacterSet(charactersIn: "<>{}[]\\")
+        guard term.rangeOfCharacter(from: unsupported) == nil else { return nil }
+
+        let wordCount = term.split { $0.isWhitespace }.count
+        guard wordCount <= 5 else { return nil }
+
+        return term
     }
 }
 

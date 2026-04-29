@@ -33,12 +33,12 @@ enum RecordingState: Equatable {
 
     var iconName: String {
         switch self {
-        case .idle: return "character.bubble"
+        case .idle: return "waveform"
         case .recording: return "record.circle"
         case .processing: return "arrow.trianglehead.2.clockwise.circle"
-        case .enhancing: return "sparkles"
+        case .enhancing: return "wand.and.sparkles"
         case .inserting: return "text.cursor"
-        case .error: return "exclamationmark.triangle.fill"
+        case .error: return "exclamationmark.circle"
         }
     }
 }

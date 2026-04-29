@@ -1,0 +1,10 @@
+# Voice2Txt build dependencies — lockfile (name|version|url|sha256)
+#
+# This file pins the prebuilt artifacts the Xcode project consumes but cannot
+# be reproduced from source on a clean clone. Update entries together with the
+# corresponding GitHub Release when bumping a dependency.
+#
+# Format: <name>|<version>|<url>|<sha256>
+# Lines starting with '#' and blank lines are ignored.
+
+sherpa-onnx.xcframework|9aa88f9-20260305|https://github.com/ccharname/Voice2Txt/releases/download/deps-v1/sherpa-onnx.xcframework.tar.bz2|6ffcf155601bc42812cefe2f0e56621f1002f022d20a766109ec295e021f65f5
