@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MenuBarView: View {
     @ObservedObject var viewModel: AppViewModel
+    @Environment(\.openSettings) private var openSettings
     @State private var copiedIndex: Int? = nil  // nil=none, -1=lastTranscription, 0+=history index
 
     var body: some View {
@@ -114,7 +115,7 @@ struct MenuBarView: View {
             // Bottom action bar
             HStack {
                 Button {
-                    SettingsWindowHelper.open()
+                    SettingsWindowHelper.open(using: openSettings)
                 } label: {
                     Label("设置…", systemImage: "gear")
                         .font(.callout)
@@ -274,13 +275,21 @@ struct MenuBarView: View {
 /// Manages activation policy so Settings window stays in front.
 /// MenuBarExtra apps use .accessory policy which prevents windows from coming to front.
 /// We switch to .regular when Settings opens and back to .accessory when it closes.
+///
+/// On macOS 14+ we drive the open via SwiftUI's `@Environment(\.openSettings)` action —
+/// the legacy `NSApp.sendAction(Selector("showSettingsWindow:"), …)` path is unreliable
+/// when the MenuBarExtra popover is keyWindow because the responder chain rooted there
+/// doesn't expose the SwiftUI Settings handler.
 enum SettingsWindowHelper {
     private static var observer: NSObjectProtocol?
 
-    static func open() {
+    static func open(using openSettings: OpenSettingsAction) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-        NSApp.activate(ignoringOtherApps: true)
+        openSettings()
+        // Activate after openSettings so the new window becomes key, not the popover.
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+        }
 
         // Watch for settings window closing → revert to accessory (hide Dock icon)
         observer.map { NotificationCenter.default.removeObserver($0) }
