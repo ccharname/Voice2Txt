@@ -1,6 +1,8 @@
 import SwiftUI
 import Combine
 import os
+import Speech
+import AVFoundation
 
 private let logger = Logger(subsystem: "com.zhengma.Voice2Txt", category: "App")
 
@@ -50,6 +52,12 @@ final class AppViewModel: ObservableObject {
     private let elevenLabsClient = ElevenLabsClient()
     private let sherpaRecognizer = SherpaRecognizer()
 
+    /// Serial queue that runs sherpa-onnx resample/decode work off the AVAudioEngine
+    /// audio-render thread. Audio tap copies samples and dispatches; this queue owns
+    /// all calls into the streaming recognizer (acceptWaveform/decode/finishStreaming/
+    /// stopStreaming) so the C library sees a single producer/consumer.
+    private let sherpaASRQueue = DispatchQueue(label: "com.zhengma.Voice2Txt.sherpa", qos: .userInitiated)
+
     private let maxRecentCount = 10
     private var startTask: Task<Void, Never>?
 
@@ -65,7 +73,7 @@ final class AppViewModel: ObservableObject {
     private var lastPartialUpdate: CFAbsoluteTime = 0
     private var pendingPartialText: String?
     private var debounceTask: Task<Void, Never>?
-    private let debounceInterval: TimeInterval = 0.25
+    private let debounceInterval: TimeInterval = 0.10
 
     /// Multi-signal segment boundary tracking
     private var lastTextChangeTime: CFAbsoluteTime = 0
@@ -74,6 +82,26 @@ final class AppViewModel: ObservableObject {
     /// Current ASR engine: "local" or "elevenlabs"
     private var asrEngine: String {
         UserDefaults.standard.string(forKey: "asrEngine") ?? "local"
+    }
+
+    // MARK: - Sherpa serial-queue gateways
+
+    /// Drain pending feed work, then tear down the streaming recognizer on the
+    /// serial ASR queue. Always use this instead of calling `stopStreaming()` directly
+    /// while feed tasks may still be in flight.
+    private func stopSherpaStreamingSync() {
+        sherpaASRQueue.sync {
+            sherpaRecognizer.stopStreaming()
+        }
+    }
+
+    /// Drain pending feed work, then run the offline `finishStreaming()` step on the
+    /// serial ASR queue so all acceptWaveform/decode calls complete before we ask for
+    /// the final committed text.
+    private func finishSherpaStreamingSync() -> String {
+        sherpaASRQueue.sync {
+            sherpaRecognizer.finishStreaming()
+        }
     }
 
     /// Language code for ElevenLabs (BCP-47 short form)
@@ -116,6 +144,31 @@ final class AppViewModel: ObservableObject {
             }
         }
 
+        // Pre-warm heavy framework loads (SFSpeechRecognizer + AVAudioEngine +
+        // Groq TLS) off the critical path so the first hotkey press doesn't pay
+        // the cold-load cost. Best-effort only — failures are silent.
+        preWarm()
+
+        // Custom Language Model: tested on 2026-04-29 with macOS 26.4 +
+        // recognitionLocale=zh-Hans → `prepareCustomLanguageModel` returns
+        // "Error reading asset language" (Apple's WWDC23 API doesn't accept
+        // non-en locales for the LM asset). The data builder + cache machinery
+        // remain in `CustomLanguageModelBuilder` for future re-enable, but we
+        // gate the kickoff to en-only locales so we don't spam the log with
+        // failures on every Chinese-locale launch.
+        let lmEligibleLocales: Set<String> = ["en-US", "en-GB"]
+        let currentLocale = UserDefaults.standard.string(forKey: "recognitionLocale") ?? "zh-Hans"
+        if #available(macOS 14, *), lmEligibleLocales.contains(currentLocale) {
+            Task.detached(priority: .background) {
+                if let config = await CustomLanguageModelBuilder.prepareIfNeeded() {
+                    CustomLanguageModelBuilder.cachedConfiguration = config
+                    debugLog("custom LM ready: \(config.languageModel.lastPathComponent)")
+                } else {
+                    debugLog("custom LM unavailable (build/compile failed or skipped)")
+                }
+            }
+        }
+
         // Use DispatchQueue.main (FIFO) instead of Task (not guaranteed FIFO)
         // to prevent rapid hotkey presses from desynchronizing start/stop. Fixes C-4.
         hotkeyManager.onKeyDown = { [weak self] in
@@ -140,6 +193,42 @@ final class AppViewModel: ObservableObject {
         }
 
         debugLog("setup() done, permissions: mic=\(self.permissions.microphoneGranted) speech=\(self.permissions.speechGranted) ax=\(self.permissions.accessibilityGranted)")
+    }
+
+    // MARK: - Pre-warm
+
+    /// Best-effort pre-warm of heavy framework loads so the first hotkey press
+    /// pays minimal cold-start cost. Each step is wrapped in `try?` — failures
+    /// are silent and never block the main app flow.
+    private func preWarm() {
+        Task.detached(priority: .utility) {
+            // 1. SFSpeechRecognizer — first instantiation lazy-loads the Speech
+            //    framework + on-device model. Subsequent constructions are free.
+            _ = SFSpeechRecognizer(locale: Locale(identifier: "zh-Hans"))
+
+            // 2. AVAudioEngine — instantiating + touching inputNode is enough to
+            //    load AudioToolbox; do NOT call start() — on a virgin engine with
+            //    no graph wired, AVAudioEngine raises an Obj-C NSException
+            //    ("inputNode != nullptr || outputNode != nullptr") that Swift
+            //    try/catch cannot trap, crashing the app at launch.
+            let engine = AVAudioEngine()
+            _ = engine.inputNode
+            do {
+                if false { try engine.start() }  // intentional dead branch — kept for shape
+                // Silent — pre-warm is best-effort.
+            }
+
+            debugLog("pre-warm: SFSpeechRecognizer + AVAudioEngine done")
+
+            // 3. Groq HTTPS connection — TLS handshake + connection pool entry.
+            //    No API key sent; just want the URLSession to keep the socket warm.
+            let url = URL(string: "https://api.groq.com/openai/v1/models")!
+            var req = URLRequest(url: url)
+            req.httpMethod = "HEAD"
+            req.timeoutInterval = 3
+            _ = try? await URLSession.shared.data(for: req)
+            debugLog("pre-warm: Groq TLS handshake done")
+        }
     }
 
     // MARK: - Recording
@@ -175,7 +264,7 @@ final class AppViewModel: ObservableObject {
             debugLog("onAudioUnavailable: watchdog gave up, stopping recording")
             _ = self.audioRecorder.stopRecording()
             self.speechRecognizer.onPartialResult = nil
-            self.sherpaRecognizer.stopStreaming()
+            self.stopSherpaStreamingSync()
             self.recordingTimer?.invalidate()
             self.recordingTimer = nil
             self.recordingDuration = 0
@@ -204,11 +293,22 @@ final class AppViewModel: ObservableObject {
                     try sherpaRecognizer.startStreaming()
 
                     audioRecorder.setOnBufferAndFlush { [weak self] buffer in
+                        // Audio render thread: copy samples out of the borrowed buffer
+                        // (engine may reuse its memory after we return) and hand off to
+                        // the serial ASR queue. No resample/decode on this thread.
                         guard let self else { return }
-                        guard let samples = self.sherpaRecognizer.resample(buffer: buffer) else { return }
-                        if let text = self.sherpaRecognizer.feedSamples(samples) {
-                            Task { @MainActor in
-                                self.handlePartialResult(text)
+                        guard let channelData = buffer.floatChannelData else { return }
+                        let frameCount = Int(buffer.frameLength)
+                        guard frameCount > 0 else { return }
+                        let samplesCopy = Array(UnsafeBufferPointer(start: channelData[0], count: frameCount))
+                        let sourceRate = buffer.format.sampleRate
+                        self.sherpaASRQueue.async { [weak self] in
+                            guard let self else { return }
+                            let resampled = self.sherpaRecognizer.resampleFloats(samplesCopy, sourceSampleRate: sourceRate)
+                            if let text = self.sherpaRecognizer.feedSamples(resampled) {
+                                Task { @MainActor in
+                                    self.handlePartialResult(text)
+                                }
                             }
                         }
                     }
@@ -231,8 +331,9 @@ final class AppViewModel: ObservableObject {
                             self?.handlePartialResult(text)
                         }
                     }
-                    try await speechRecognizer.startStreaming()
-                    debugLog("speechRecognizer.startStreaming() succeeded")
+                    let vocabTerms = customVocabularyTerms()
+                    try await speechRecognizer.startStreaming(contextualStrings: vocabTerms)
+                    debugLog("speechRecognizer.startStreaming() succeeded with \(vocabTerms.count) vocab terms")
 
                     // Atomically set callback + flush: prevents tap from bypassing pendingBuffers
                     audioRecorder.setOnBufferAndFlush { [weak self] buffer in
@@ -255,7 +356,7 @@ final class AppViewModel: ObservableObject {
                 }
                 self.textInserter.restoreClipboard()
                 self.speechRecognizer.onPartialResult = nil
-                self.sherpaRecognizer.stopStreaming()
+                self.stopSherpaStreamingSync()
                 state = .error(error.localizedDescription)
                 SoundFeedback.error()
                 resetToIdleAfterDelay()
@@ -318,18 +419,29 @@ final class AppViewModel: ObservableObject {
                 // Start background AI for this completed segment
                 let segmentRaw = oldText
                 if UserDefaults.standard.bool(forKey: "aiEnhancementEnabled") {
-                    let processor = textProcessor
-                    let task = Task<String, Never> {
-                        var enhanced = segmentRaw
-                        let stream = processor.processStream(rawText: segmentRaw)
-                        for await chunk in stream {
-                            enhanced = chunk
+                    let det = DeterministicPostProcessor.process(segmentRaw, vocabulary: VocabularyStore.shared.entries)
+                    if det.canSkipLLM {
+                        // Skip LLM entirely — deterministic pass already produced the
+                        // "clean enough" result for a short pure-Chinese segment.
+                        let result = det.text
+                        let task = Task<String, Never> { result }
+                        segmentTasks.append((raw: segmentRaw, task: task))
+                        debugLog("deterministic skip: \(segmentRaw.count) chars, no LLM call (segment)")
+                    } else {
+                        let processor = textProcessor
+                        let llmInput = det.changed ? det.text : segmentRaw
+                        let task = Task<String, Never> {
+                            var enhanced = llmInput
+                            let stream = processor.processStream(rawText: llmInput)
+                            for await chunk in stream {
+                                enhanced = chunk
+                            }
+                            let trimmed = enhanced.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return trimmed.isEmpty ? llmInput : trimmed
                         }
-                        let trimmed = enhanced.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return trimmed.isEmpty ? segmentRaw : trimmed
+                        segmentTasks.append((raw: segmentRaw, task: task))
+                        debugLog("segment AI started (\(segmentTasks.count)): \(segmentRaw.count) chars" + (det.changed ? " (det pre-cleaned)" : ""))
                     }
-                    segmentTasks.append((raw: segmentRaw, task: task))
-                    debugLog("segment AI started (\(segmentTasks.count)): \(segmentRaw.count) chars")
                 }
 
                 // ASR reset: new segment has fresh text, must reset ASR baseline
@@ -392,7 +504,7 @@ final class AppViewModel: ObservableObject {
             debugLog("recording too short (\(String(format: "%.2f", duration))s), discarding")
             _ = audioRecorder.stopRecording()
             speechRecognizer.onPartialResult = nil
-            sherpaRecognizer.stopStreaming()
+            stopSherpaStreamingSync()
             recordingTimer?.invalidate()
             recordingTimer = nil
             recordingDuration = 0
@@ -413,7 +525,19 @@ final class AppViewModel: ObservableObject {
         speechRecognizer.onPartialResult = nil
         let sampleRate = audioRecorder.recordingSampleRate
         let streamedCharCount = textInserter.endStreaming()
-        debugLog("stopped recording, \(samples.count) samples (\(String(format: "%.1f", Double(samples.count) / sampleRate))s), streamed \(streamedCharCount) chars")
+
+        // RMS energy + peak amplitude — distinguishes "mic captured nothing" from
+        // "mic captured fine but ASR ignored it". Anything below ~0.001 RMS is
+        // effectively silence; healthy speech sits at 0.02–0.2.
+        var sumSquares: Double = 0
+        var peak: Float = 0
+        for s in samples {
+            sumSquares += Double(s) * Double(s)
+            let abs = s < 0 ? -s : s
+            if abs > peak { peak = abs }
+        }
+        let rms = samples.isEmpty ? 0 : sqrt(sumSquares / Double(samples.count))
+        debugLog("stopped recording, \(samples.count) samples (\(String(format: "%.1f", Double(samples.count) / sampleRate))s), sr=\(Int(sampleRate)) rms=\(String(format: "%.5f", rms)) peak=\(String(format: "%.3f", peak)), streamed \(streamedCharCount) chars")
         SoundFeedback.recordingEnded()
         state = .processing
 
@@ -424,7 +548,11 @@ final class AppViewModel: ObservableObject {
 
                 // ── P-1: Start AI with partial text immediately, before finishStreaming ──
                 // This runs in parallel with finishStreaming, saving 1-3s when texts match.
+                // We expose AI chunks through `earlyAIChunks` so the P-1 hit path can pipe
+                // them straight to the cursor as they arrive (visual: AI editing the
+                // streamed preview chunk-by-chunk, instead of one bulk overwrite).
                 var earlyAITask: Task<String, Never>? = nil
+                var earlyAIChunks: AsyncStream<String>? = nil
                 if aiEnabled && !earlyPartial.isEmpty && asrEngine != "elevenlabs" {
                     let earlyText: String
                     if segmentTasks.isEmpty {
@@ -440,17 +568,32 @@ final class AppViewModel: ObservableObject {
                             earlyText = earlyPartial
                         }
                     }
-                    let processor = textProcessor
-                    earlyAITask = Task<String, Never> {
-                        var enhanced = earlyText
-                        let stream = processor.processStream(rawText: earlyText)
-                        for await chunk in stream {
-                            enhanced = chunk
+                    // Deterministic pre-pass on the head-start text. If we'd skip
+                    // the LLM anyway, don't start `earlyAITask` — final stage will
+                    // re-run det on the authoritative ASR text and use det.text
+                    // directly. If det modified anything, feed the cleaned text to
+                    // the LLM so it sees less work.
+                    let detEarly = DeterministicPostProcessor.process(earlyText, vocabulary: VocabularyStore.shared.entries)
+                    if detEarly.canSkipLLM {
+                        debugLog("deterministic skip: \(earlyText.count) chars, no LLM call (early-AI)")
+                    } else {
+                        let processor = textProcessor
+                        let llmInput = detEarly.changed ? detEarly.text : earlyText
+                        let (stream, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .unbounded)
+                        earlyAIChunks = stream
+                        earlyAITask = Task<String, Never> {
+                            var enhanced = llmInput
+                            let upstream = processor.processStream(rawText: llmInput)
+                            for await chunk in upstream {
+                                enhanced = chunk
+                                continuation.yield(chunk)
+                            }
+                            continuation.finish()
+                            let trimmed = enhanced.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return trimmed.isEmpty ? llmInput : trimmed
                         }
-                        let trimmed = enhanced.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return trimmed.isEmpty ? earlyText : trimmed
+                        debugLog("P-1: early AI started with \(llmInput.count) chars (parallel with finishStreaming)" + (detEarly.changed ? " (det pre-cleaned)" : ""))
                     }
-                    debugLog("P-1: early AI started with \(earlyText.count) chars (parallel with finishStreaming)")
                 }
 
                 // ── Get final text from ASR (runs in parallel with early AI) ──
@@ -458,8 +601,10 @@ final class AppViewModel: ObservableObject {
                 if asrEngine == "elevenlabs" {
                     rawText = try await transcribeWithElevenLabs()
                 } else if asrEngine == "sherpa" {
-                    // 2-pass sherpa-onnx: streaming result already shown, now get high-accuracy offline result
-                    let streamingResult = sherpaRecognizer.finishStreaming()
+                    // 2-pass sherpa-onnx: drain the serial ASR queue so all in-flight
+                    // feed work completes before finishStreaming computes the final
+                    // streaming result. Pass 1's text was already streamed to cursor.
+                    let streamingResult = finishSherpaStreamingSync()
                     debugLog("sherpa Pass 1 (streaming): \"\(streamingResult)\"")
 
                     // Pass 2: SenseVoice offline — resample full audio to 16kHz
@@ -549,14 +694,21 @@ final class AppViewModel: ObservableObject {
                         // P-1 miss: redo AI for last segment with correct text
                         earlyAITask?.cancel()
                         let lastSegRaw = lastSegmentRaw
-                        var enhanced = lastSegRaw
-                        let stream = textProcessor.processStream(rawText: lastSegRaw)
-                        for await chunk in stream {
-                            enhanced = chunk
+                        let detSeg = DeterministicPostProcessor.process(lastSegRaw, vocabulary: VocabularyStore.shared.entries)
+                        if detSeg.canSkipLLM {
+                            lastSegResult = detSeg.text
+                            debugLog("deterministic skip: \(lastSegRaw.count) chars, no LLM call (segmented P-1 miss)")
+                        } else {
+                            let llmInput = detSeg.changed ? detSeg.text : lastSegRaw
+                            var enhanced = llmInput
+                            let stream = textProcessor.processStream(rawText: llmInput)
+                            for await chunk in stream {
+                                enhanced = chunk
+                            }
+                            let trimmed = enhanced.trimmingCharacters(in: .whitespacesAndNewlines)
+                            lastSegResult = trimmed.isEmpty ? llmInput : trimmed
+                            debugLog("P-1 miss (segmented): redid AI for last segment" + (detSeg.changed ? " (det pre-cleaned)" : ""))
                         }
-                        let trimmed = enhanced.trimmingCharacters(in: .whitespacesAndNewlines)
-                        lastSegResult = trimmed.isEmpty ? lastSegRaw : trimmed
-                        debugLog("P-1 miss (segmented): redid AI for last segment")
                     }
 
                     // Collect pre-processed segment results (should be done or nearly done)
@@ -569,26 +721,78 @@ final class AppViewModel: ObservableObject {
                     finalText = parts.joined()
                     debugLog("segmented AI: \(self.segmentTasks.count) pre-processed + 1 last → \(finalText.count) chars")
                     self.segmentTasks = []
-                } else if p1Hit, let earlyTask = earlyAITask {
-                    // ── Non-segmented P-1 hit: final matches partial — use early AI ──
-                    finalText = await earlyTask.value
-                    debugLog("P-1 hit: used early AI result (saved finishStreaming wait)")
-                } else {
-                    // ── Non-segmented P-1 miss: stream AI output progressively to cursor ──
-                    earlyAITask?.cancel()
-                    // Immediately erase raw ASR text; AI text will appear char-by-char (TTFT ~200ms)
+
+                    // Apply finalText as a diff against the streamed preview (instead of
+                    // erase-then-paste in the trailing replaceStreamedText). LCP-based
+                    // typeAIChunk keeps the matching prefix in place — usually most of
+                    // the early committed segments survive AI cleanup unchanged.
                     if asrEngine != "elevenlabs" && streamedCharCount > 0 {
-                        textInserter.eraseForAIStreaming()
+                        var typed = textInserter.snapshotOnScreen()
+                        textInserter.typeAIChunk(cumulative: finalText, typed: &typed)
+                        textInserter.reconcileAfterAIStreaming(finalText)
                         didStreamOutput = true
                     }
-                    var typed = ""
-                    let stream = textProcessor.processStream(rawText: fullRawText)
-                    for await chunk in stream {
-                        textInserter.typeAIChunk(cumulative: chunk, typed: &typed)
+                } else if p1Hit, let earlyTask = earlyAITask {
+                    // ── Non-segmented P-1 hit: final matches partial — pipe AI chunks
+                    // straight to the cursor as they stream in. Each chunk is diffed
+                    // against what's already on screen (LCP-based) so the visible
+                    // preview is *edited* rather than wiped and re-pasted.
+                    if asrEngine != "elevenlabs" && streamedCharCount > 0,
+                       let stream = earlyAIChunks {
+                        var typed = textInserter.snapshotOnScreen()
+                        for await chunk in stream {
+                            textInserter.typeAIChunk(cumulative: chunk, typed: &typed)
+                        }
+                        finalText = await earlyTask.value
+                        // Reconcile to the trimmed/final value in case it differs from
+                        // the last yielded chunk by trailing whitespace.
+                        if finalText != typed {
+                            textInserter.typeAIChunk(cumulative: finalText, typed: &typed)
+                        }
+                        textInserter.reconcileAfterAIStreaming(finalText)
+                        didStreamOutput = true
+                        debugLog("P-1 hit (chunk-streamed): \(finalText)")
+                    } else {
+                        finalText = await earlyTask.value
+                        debugLog("P-1 hit: used early AI result (saved finishStreaming wait)")
                     }
-                    finalText = typed.isEmpty ? fullRawText : typed
-                    if finalText != fullRawText {
-                        debugLog("AI enhanced (streamed to cursor): \(finalText)")
+                } else {
+                    // ── Non-segmented P-1 miss: stream AI output as a *diff* over what's
+                    // already on screen. We seed `typed` with the current cursor content,
+                    // so typeAIChunk only types/backspaces the changed suffix instead of
+                    // erasing the whole streamed preview and re-typing from scratch.
+                    earlyAITask?.cancel()
+                    var typed: String
+                    if asrEngine != "elevenlabs" && streamedCharCount > 0 {
+                        typed = textInserter.snapshotOnScreen()
+                        didStreamOutput = true
+                    } else {
+                        typed = ""
+                    }
+                    let detFull = DeterministicPostProcessor.process(fullRawText, vocabulary: VocabularyStore.shared.entries)
+                    if detFull.canSkipLLM {
+                        // Skip the LLM entirely — type det.text in one chunk so the
+                        // diff/replace logic below still runs against the streamed
+                        // preview without invoking the LLM.
+                        textInserter.typeAIChunk(cumulative: detFull.text, typed: &typed)
+                        finalText = typed.isEmpty ? detFull.text : typed
+                        if didStreamOutput {
+                            textInserter.reconcileAfterAIStreaming(finalText)
+                        }
+                        debugLog("deterministic skip: \(fullRawText.count) chars, no LLM call (non-segmented P-1 miss)")
+                    } else {
+                        let llmInput = detFull.changed ? detFull.text : fullRawText
+                        let stream = textProcessor.processStream(rawText: llmInput)
+                        for await chunk in stream {
+                            textInserter.typeAIChunk(cumulative: chunk, typed: &typed)
+                        }
+                        finalText = typed.isEmpty ? llmInput : typed
+                        if didStreamOutput {
+                            textInserter.reconcileAfterAIStreaming(finalText)
+                        }
+                        if finalText != fullRawText {
+                            debugLog("AI enhanced (streamed to cursor, diff replace): \(finalText)" + (detFull.changed ? " (det pre-cleaned)" : ""))
+                        }
                     }
                 }
 
@@ -613,7 +817,7 @@ final class AppViewModel: ObservableObject {
                 debugLog("error: \(error.localizedDescription)")
                 textInserter.restoreClipboard()
                 lastPartialText = ""
-                sherpaRecognizer.stopStreaming()
+                stopSherpaStreamingSync()
                 segmentTasks.forEach { $0.task.cancel() }
                 segmentTasks = []
                 state = .error(error.localizedDescription)
@@ -639,7 +843,11 @@ final class AppViewModel: ObservableObject {
     // MARK: - Vocabulary
 
     private func customVocabularyTerms() -> [String] {
-        VocabularyStore.shared.allTerms()
+        // Cull to top-50 by hitCount — Apple's contextualStrings shows diminishing
+        // returns past ~50 terms, and the on-device model gets fuzzier as the
+        // bias list grows. Streaming path only; ElevenLabs keyterms and the
+        // batch-fallback path still use allTerms().
+        VocabularyStore.shared.topTerms(limit: 50)
     }
 
     // MARK: - ElevenLabs transcription

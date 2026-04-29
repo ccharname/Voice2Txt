@@ -156,14 +156,35 @@ final class AudioRecorder {
 
     // MARK: - Tap management
 
+    /// Software input gain in linear units. 2.0 = +6dB. Apple Speech / sherpa VAD both
+    /// reject input below ~rms 0.015, but many built-in macOS mics produce healthy
+    /// speech in the 0.01–0.02 rms range — boost the signal so VAD reliably triggers.
+    /// Applied in-place on the tap buffer so all downstream consumers (ASR engines,
+    /// AudioRecorder.samples for fallback) see the same boosted signal.
+    private let inputGain: Float = 2.0
+
     private func installTap() {
         engine.inputNode.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buffer, _ in
             guard let self else { return }
-            guard buffer.floatChannelData != nil else { return }
+            guard let channelData = buffer.floatChannelData else { return }
             self.tapFired = true
             let count = Int(buffer.frameLength)
-            let channelData = buffer.floatChannelData![0]
-            let newSamples = Array(UnsafeBufferPointer(start: channelData, count: count))
+            let channelCount = Int(buffer.format.channelCount)
+            let gain = self.inputGain
+
+            // Apply gain in-place across all channels with hard clipping to ±1.0.
+            if gain != 1.0 {
+                for ch in 0..<channelCount {
+                    let ptr = channelData[ch]
+                    for i in 0..<count {
+                        let amplified = ptr[i] * gain
+                        ptr[i] = amplified > 1.0 ? 1.0 : (amplified < -1.0 ? -1.0 : amplified)
+                    }
+                }
+            }
+
+            // Mono mirror (channel 0) for samples[] / pendingBuffers replay.
+            let newSamples = Array(UnsafeBufferPointer(start: channelData[0], count: count))
             self.samplesLock.lock()
             self.samples.append(contentsOf: newSamples)
             // Read onBuffer under lock to avoid race (may be set after engine starts)

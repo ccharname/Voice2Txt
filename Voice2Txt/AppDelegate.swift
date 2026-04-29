@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "asrEngine": "local",
             "recognitionLocale": "zh-Hans",
             "aiProvider": "groq",
-            "aiModel": "llama-3.3-70b-versatile",
+            "aiModel": "qwen/qwen3-32b",
             "customVocabulary": DefaultVocabulary.terms,
         ])
 

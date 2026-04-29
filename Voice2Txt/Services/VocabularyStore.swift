@@ -55,6 +55,15 @@ final class VocabularyStore {
         entries.map(\.term)
     }
 
+    /// Top-N terms by hitCount, used for ASR contextualStrings biasing. Apple
+    /// reports diminishing returns past ~50 terms, so we cull aggressively.
+    func topTerms(limit: Int = 50) -> [String] {
+        entries
+            .sorted { $0.hitCount > $1.hitCount }
+            .prefix(limit)
+            .map(\.term)
+    }
+
     /// Build the enhanced prompt section with error mappings.
     func promptSection() -> String {
         guard !entries.isEmpty else { return "" }
@@ -124,13 +133,14 @@ final class VocabularyStore {
             return
         }
 
-        let existingTerms = Set(entries.map(\.term))
+        var existingTerms = Set(entries.map(\.term))
         var added = 0
         for entry in imported {
             if !existingTerms.contains(entry.term) {
                 var e = entry
                 e.source = "import"
                 entries.append(e)
+                existingTerms.insert(entry.term)
                 added += 1
             }
         }
